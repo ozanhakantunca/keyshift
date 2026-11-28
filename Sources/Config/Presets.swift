@@ -30,8 +30,19 @@ public enum Presets {
         let yaml: String
     }
 
+    /// SwiftPM's `Bundle.module` looks beside the main bundle and then at the absolute path of the
+    /// build directory, so inside Keyshift.app (bundle in Contents/Resources) it only works on the
+    /// machine that built the app and traps everywhere else. Look in the app's resources first.
+    private static let resources: Bundle = {
+        if let url = Bundle.main.resourceURL?.appendingPathComponent("Keyshift_KeyshiftConfig.bundle"),
+           let bundle = Bundle(url: url) {
+            return bundle
+        }
+        return .module
+    }()
+
     private static let entries: [Entry] = {
-        guard let directory = Bundle.module.url(forResource: "Presets", withExtension: nil),
+        guard let directory = resources.url(forResource: "Presets", withExtension: nil),
               let files = try? FileManager.default.contentsOfDirectory(
                 at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
               ) else { return [] }

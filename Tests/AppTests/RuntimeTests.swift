@@ -79,6 +79,24 @@ final class RuntimeTests: XCTestCase {
         XCTAssertEqual(store.load()?.0.selectedProfile, "Windows")
     }
 
+    func testMappingEditorOnlyBuildsTapActionsTheConfigFileAccepts() {
+        let a = KeyCombo(KeyCode(0)), b = KeyCombo(KeyCode(11))
+        let actions: [Action] = [
+            .keys([a]), .keys([a, b]), .mouse(.left, .command), .openApp("Finder"), .openURL("https://example.org"),
+            .shell("true"), .system(.launchpad), .none,
+        ]
+        for action in actions {
+            let mapping = Mapping(trigger: .key(KeyCombo(KeyCode(55))), action: action, isTapAlone: true)
+            let config = Config(profiles: [Profile(name: "P", rules: [Rule(name: "R", mappings: [mapping])])])
+            let decoded = ConfigCodec.decodeDocument(ConfigCodec.encode(config))
+            let readsBack = !ConfigEdits.hasErrors(decoded.diagnostics)
+                && decoded.config.profiles.first?.rules.first?.mappings.first?.contentEqual(mapping) == true
+            XCTAssertEqual(ActionDraft.isValidTapAction(action), readsBack, "\(action)")
+        }
+        XCTAssertFalse(ActionDraft.isValidTapAction(.keys([a, b])))
+        XCTAssertFalse(ActionDraft.isValidTapAction(Action.none))
+    }
+
     func testEventViewerFormatsInputAndDecision() {
         let key = KeyCode(8)
         let input = InputEvent(kind: .keyDown, key: key, modifiers: .control)
