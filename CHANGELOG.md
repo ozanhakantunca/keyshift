@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The setup window scrolls when a config file with errors makes the starting-point step taller
   than the window.
+- The downloaded app no longer quits when it shows the presets (setup window, Presets tab): the
+  bundled presets were only found on the Mac that built the app.
+- The shortcut editor no longer saves a "tapped alone" shortcut with a key sequence or "do nothing",
+  which wrote a config file that Keyshift then reported as having errors.
+- The Karabiner import maps `non_us_pound` to the key left of Return instead of the key next to
+  the left Shift.
 
 ### Changed
 

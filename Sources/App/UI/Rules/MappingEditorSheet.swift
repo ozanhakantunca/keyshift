@@ -33,6 +33,17 @@ struct ActionDraft: Equatable {
 
     enum Mode: Hashable { case send, doAction }
 
+    /// The config file writes a tap-alone action as `{ tap: <action> }`, which takes one combo, a
+    /// mouse click or an action map. A key sequence or `none` there is rejected when the file is
+    /// read back, so such a mapping must not be saved.
+    static func isValidTapAction(_ action: Action) -> Bool {
+        switch action {
+        case .keys(let combos): return combos.count == 1
+        case .none: return false
+        case .mouse, .openApp, .openURL, .shell, .system: return true
+        }
+    }
+
     var mode: Mode = .send
     var kind: Kind = .openApp
     var send: Trigger?
@@ -157,6 +168,9 @@ struct MappingEditorSheet: View {
         .onChange(of: trigger) { newValue in
             if !(newValue?.isBareModifierKey ?? false) { tapAlone = false }
         }
+        .onChange(of: tapAlone) { isTap in
+            if isTap, !availableKinds.contains(draft.kind) { draft.kind = .openApp }
+        }
     }
 
     // MARK: Sections
@@ -211,7 +225,7 @@ struct MappingEditorSheet: View {
 
     @ViewBuilder private var doActionEditor: some View {
         Picker(String(localized: "Action"), selection: $draft.kind) {
-            ForEach(ActionDraft.Kind.allCases) { kind in
+            ForEach(availableKinds) { kind in
                 Label(kind.title, systemImage: kind.symbol).tag(kind)
             }
         }
@@ -344,9 +358,16 @@ struct MappingEditorSheet: View {
         return profile.rules[index]
     }
 
+    /// A tap-alone mapping cannot type a key sequence or disable the key (see `isValidTapAction`).
+    private var availableKinds: [ActionDraft.Kind] {
+        tapAlone ? ActionDraft.Kind.allCases.filter { $0 != .sequence && $0 != .disable } : ActionDraft.Kind.allCases
+    }
+
     private var builtMapping: Mapping? {
         guard let trigger, let action = draft.action else { return nil }
-        return Mapping(id: mappingID, trigger: trigger, action: action, isTapAlone: tapAlone && trigger.isBareModifierKey)
+        let isTap = tapAlone && trigger.isBareModifierKey
+        if isTap, !ActionDraft.isValidTapAction(action) { return nil }
+        return Mapping(id: mappingID, trigger: trigger, action: action, isTapAlone: isTap)
     }
 
     /// Runs the conflict detector on a copy of the config with this mapping applied.

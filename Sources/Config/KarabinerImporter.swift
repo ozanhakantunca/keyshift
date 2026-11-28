@@ -493,7 +493,7 @@ public enum KarabinerImporter {
         "delete_or_backspace": "backspace", "delete_forward": "delete", "return_or_enter": "return",
         "grave_accent_and_tilde": "grave", "spacebar": "space", "open_bracket": "left_bracket",
         "close_bracket": "right_bracket", "hyphen": "minus", "equal_sign": "equal",
-        "non_us_pound": "section", "keypad_num_lock": "keypad_clear", "keypad_slash": "keypad_divide",
+        "non_us_pound": "backslash", "keypad_num_lock": "keypad_clear", "keypad_slash": "keypad_divide",
         "keypad_asterisk": "keypad_multiply", "print_screen": "f13", "keypad_hyphen": "keypad_minus", "keypad_equal_sign": "keypad_equal",
     ]
 }

@@ -189,6 +189,21 @@ final class KarabinerImporterTests: XCTestCase {
         XCTAssertEqual(rules[1].mappings.first?.action, .keys([combo("f13")]))
     }
 
+    func testISOKeysNextToReturnAndLeftShift() throws {
+        // HID 0x32 (non-US # ~) is the key left of Return, which macOS reports as key code 42;
+        // HID 0x64 (non-US \ |) is the key right of the left Shift, key code 10.
+        let json = #"""
+        {"profiles":[{"name":"P","simple_modifications":[
+          {"from":{"key_code":"non_us_pound"},"to":[{"key_code":"a"}]},
+          {"from":{"key_code":"non_us_backslash"},"to":[{"key_code":"b"}]}
+        ]}]}
+        """#
+        let (config, report) = try importJSON(json)
+        XCTAssertEqual(report.importedCount, 2)
+        let mappings = try XCTUnwrap(config.activeProfile?.rules.first?.mappings)
+        XCTAssertEqual(mappings.map(\.trigger), [.key(KeyCombo(KeyCode(42))), .key(KeyCombo(KeyCode(10)))])
+    }
+
     func testDoesNotReorderOverlappingMappingsWhenGroupingRules() throws {
         let json = #"""
         {"profiles":[{"name":"Synthetic","complex_modifications":{"rules":[

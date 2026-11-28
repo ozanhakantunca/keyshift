@@ -103,8 +103,9 @@ if [ -f "$REPO_ROOT/Resources/AppIcon/Keyshift.icns" ]; then
     cp "$REPO_ROOT/Resources/AppIcon/Keyshift.icns" "$app/Contents/Resources/Keyshift.icns"
     /usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string Keyshift' "$app/Contents/Info.plist"
 fi
-# SwiftPM resource bundles (Bundle.module). The generated accessor also checks
-# Bundle.main.resourceURL, which is Contents/Resources inside an app bundle.
+# SwiftPM resource bundles. The generated Bundle.module accessor does not look in
+# Contents/Resources (only beside the app and at the build path), so code that reads them
+# checks Bundle.main.resourceURL first (see Sources/Config/Presets.swift).
 for dir in "${bin_dirs[@]}"; do
     for bundle in "$dir"/*.bundle; do
         [ -d "$bundle" ] || continue
