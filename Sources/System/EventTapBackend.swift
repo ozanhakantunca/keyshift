@@ -335,6 +335,9 @@ public final class EventTapBackend {
             }
             let tag = event.getIntegerValueField(.eventSourceUserData)
             guard tag != EventCodec.syntheticTag else { return Unmanaged.passUnretained(event) }
+            if let button = EventCodec.dragButton(event, type: type) {
+                return handleDrag(proxy: proxy, event: event, button: button)
+            }
             let test = probe.flatMap { $0.capture.marker == tag ? $0 : nil }
             // A disabled observer cannot safely capture a probe.
             if let test, !test.capture.isReady || test.context == nil { return nil }
@@ -344,7 +347,8 @@ public final class EventTapBackend {
 
             let activeEngine: RemapEngine = test?.engine ?? engine
             let decision = paused ? .pass : activeEngine.handle(input, context: context.makeContext(override: test?.context))
-            emit(decision.emit, proxy: proxy, fallbackLocation: event.location, marker: test?.capture.marker)
+            emit(decision.emit, proxy: proxy, fallbackLocation: event.location, marker: test?.capture.marker,
+                 clickState: EventCodec.clickState(of: event, type: type))
             executor.submit(decision.actions, dryRun: test.map { $0.capture.recordAction })
             let result: Unmanaged<CGEvent>?
             switch decision.disposition {
@@ -364,9 +368,27 @@ public final class EventTapBackend {
             return result
         }
 
+        /// While a button remapped to a mouse button is held, its drags follow the remapped button.
+        private func handleDrag(proxy: CGEventTapProxy, event: CGEvent, button: MouseButton) -> Unmanaged<CGEvent>? {
+            guard !paused, let output = engine.heldMouseOutput(for: button) else {
+                return Unmanaged.passUnretained(event)
+            }
+            if output.button == button {
+                EventCodec.rewriteDrag(event, modifiers: output.modifiers)
+                return Unmanaged.passUnretained(event)
+            }
+            // Like a press, a drag of another button is posted as a new event.
+            guard let eventSource, let drag = EventCodec.makeDrag(
+                from: event, button: output.button, modifiers: output.modifiers, source: eventSource
+            ) else { return Unmanaged.passUnretained(event) }
+            drag.tapPostEvent(proxy)
+            return nil
+        }
+
         /// Without a proxy (outside the callback) events are posted at the session tap location.
+        /// `clickState` is the click count of the mouse event being replaced.
         private func emit(_ outputs: [OutputEvent], proxy: CGEventTapProxy?, fallbackLocation: CGPoint,
-                          marker: Int64?) {
+                          marker: Int64?, clickState: Int64 = 1) {
             guard let eventSource else { return }
             var cursor: CGPoint?
             for output in outputs {
@@ -378,7 +400,8 @@ public final class EventTapBackend {
                 case .keyDown, .keyUp:
                     break
                 }
-                if let event = EventCodec.makeEvent(output, source: eventSource, location: cursor ?? .zero) {
+                if let event = EventCodec.makeEvent(output, source: eventSource, location: cursor ?? .zero,
+                                                    clickState: clickState) {
                     if let marker { event.setIntegerValueField(.eventSourceUserData, value: marker) }
                     // Posting through the proxy starts downstream of this tap.
                     if let proxy { event.tapPostEvent(proxy) } else { event.post(tap: .cgSessionEventTap) }

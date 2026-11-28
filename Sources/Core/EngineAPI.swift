@@ -110,6 +110,9 @@ public protocol RemapEngine: AnyObject {
     var hasTapAloneMappings: Bool { get }
     /// Forgets a pending tap-alone, e.g. because the user scrolled while holding the modifier.
     func cancelPendingTap()
+    /// The button and modifiers a held physical mouse button currently produces, when it is remapped
+    /// to a mouse button. The backend rewrites that button's drag events to match.
+    func heldMouseOutput(for button: MouseButton) -> (button: MouseButton, modifiers: Modifiers)?
 }
 
 public extension RemapEngine {
@@ -120,4 +123,5 @@ public extension RemapEngine {
 
     var hasTapAloneMappings: Bool { false }
     func cancelPendingTap() {}
+    func heldMouseOutput(for button: MouseButton) -> (button: MouseButton, modifiers: Modifiers)? { nil }
 }

@@ -47,6 +47,34 @@ final class ModifierRemapperTests: XCTestCase {
         XCTAssertEqual(rules.last?.mappings, kept)
     }
 
+    func testOrdinaryKeyWithEarlierEventTapMappingIsNotAHIDRemap() throws {
+        let scopedInsert = try mapping("insert", "cmd+v")
+        let insertToAlt = try mapping("insert", "right_alt")
+        let homeToCtrl = try mapping("home", "left_ctrl")
+        let capsToEscape = try mapping("caps_lock", "escape")
+        let scopedCaps = try mapping("caps_lock", "left_ctrl")
+        let scoped = Rule(name: "scoped", scope: AppScope(.only, ["com.apple.Terminal"]),
+                          mappings: [scopedInsert, scopedCaps])
+        let global = Rule(name: "global", mappings: [insertToAlt, homeToCtrl, capsToEscape])
+        let laterScoped = Rule(name: "later", scope: AppScope(.only, ["com.apple.finder"]),
+                               mappings: [try mapping("home", "escape")])
+
+        let plan = ModifierRemapper.plan(for: Config(profiles: [Profile(name: "P", rules: [scoped, global, laterScoped])]))
+        // Insert stays with the event tap, where the earlier scoped rule can win. Home has no earlier
+        // mapping. Caps Lock only works as a HID remap, so the scoped rule on it cannot hold it back.
+        XCTAssertEqual(plan.remaps.map(\.source), [0x07_0000_004A, 0x07_0000_0039])
+        let rules = try XCTUnwrap(plan.eventTapConfig.activeProfile).rules
+        XCTAssertEqual(rules[0], scoped)
+        XCTAssertEqual(rules[1].mappings, [insertToAlt])
+        XCTAssertEqual(rules[2], laterScoped)
+
+        // A disabled earlier rule holds nothing back.
+        var disabled = scoped
+        disabled.enabled = false
+        let free = ModifierRemapper.plan(for: Config(profiles: [Profile(name: "P", rules: [disabled, global])]))
+        XCTAssertEqual(free.remaps.map(\.source), [0x07_0000_0049, 0x07_0000_004A, 0x07_0000_0039])
+    }
+
     func testRemovingLeftoversDropsOnlyExactEarlierPairs() {
         let caps = ModifierRemapper.Remap(source: 0x07_0000_0039, destination: 0x07_0000_0029)
         let src = "HIDKeyboardModifierMappingSrc", dst = "HIDKeyboardModifierMappingDst"
