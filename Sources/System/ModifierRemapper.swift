@@ -134,6 +134,9 @@ public final class ModifierRemapper {
 
     /// Selects HID mappings from the active profile, in rule order, and removes them from
     /// the configuration delivered to Quartz. A physical source has a single HID destination.
+    /// A HID mapping changes the key before any rule sees it, so an ordinary key stays with the
+    /// event tap when an earlier mapping there triggers on it: that mapping would never fire.
+    /// (A modifier or Caps Lock source has no such mapping: it only works as a HID remap.)
     public static func plan(for config: Config) -> Plan {
         guard let profile = config.activeProfile,
               let index = config.profiles.firstIndex(where: { $0.id == profile.id }) else {
@@ -142,13 +145,21 @@ public final class ModifierRemapper {
         var eventTapConfig = config
         var remaps: [Remap] = []
         var sources: Set<UInt64> = []
+        // Trigger keys of earlier mappings the event tap handles.
+        var tapKeys: Set<KeyCode> = []
         for ruleIndex in profile.rules.indices {
             let rule = profile.rules[ruleIndex]
-            guard rule.enabled, rule.scope.kind == .everywhere, rule.focus == .any else { continue }
+            guard rule.enabled else { continue }
+            let global = rule.scope.kind == .everywhere && rule.focus == .any
             eventTapConfig.profiles[index].rules[ruleIndex].mappings = rule.mappings.filter { mapping in
-                guard let remap = remap(for: mapping) else { return true }
-                if sources.insert(remap.source).inserted { remaps.append(remap) }
-                return false
+                guard case .key(let input) = mapping.trigger else { return true }
+                if global, let remap = remap(for: mapping),
+                   isModifierOrCapsLock(input.key) || !tapKeys.contains(input.key) {
+                    if sources.insert(remap.source).inserted { remaps.append(remap) }
+                    return false
+                }
+                tapKeys.insert(input.key)
+                return true
             }
         }
         return Plan(remaps: remaps, eventTapConfig: eventTapConfig)

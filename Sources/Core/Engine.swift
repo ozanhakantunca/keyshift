@@ -77,6 +77,8 @@ public final class Engine: RemapEngine {
     private var heldKeys: [KeyCode: Held] = [:]
     private var heldButtons: [MouseButton: Held] = [:]
     private var pendingTap: PendingTap?
+    /// Modifier keys currently down, by side: `InputEvent.modifiers` cannot tell left from right.
+    private var modifierKeysDown: Set<KeyCode> = []
 
     /// Cache for the lowercased frontmost bundle id (avoids lowercasing on every event).
     private var lastFrontRaw: String?
@@ -144,6 +146,7 @@ public final class Engine: RemapEngine {
         heldKeys.removeAll()
         heldButtons.removeAll()
         pendingTap = nil
+        modifierKeysDown.removeAll()
     }
 
     public func resetReleasingHeld() -> [OutputEvent] {
@@ -160,17 +163,28 @@ public final class Engine: RemapEngine {
 
     public func cancelPendingTap() { pendingTap = nil }
 
+    public func heldMouseOutput(for button: MouseButton) -> (button: MouseButton, modifiers: Modifiers)? {
+        guard !heldButtons.isEmpty, case .mouse(let target, let modifiers) = heldButtons[button]?.output else {
+            return nil
+        }
+        return (target, modifiers)
+    }
+
     public func handle(_ event: InputEvent, context: EngineContext) -> Decision {
         switch event.kind {
         case .keyDown:
             pendingTap = nil
-            return keyDown(event, context)
+            if event.isRepeat { return keyRepeat(event) }
+            // A fresh press supersedes any stale record (e.g. a lost keyUp); its output is released first.
+            let stale = heldKeys.isEmpty ? nil : heldKeys.removeValue(forKey: event.key)
+            return Self.releasing(stale, before: keyDown(event, context))
         case .keyUp:
             guard let held = heldKeys.removeValue(forKey: event.key) else { return .pass }
             return release(held, keyUp: event.key, button: nil)
         case .mouseDown(let button):
             pendingTap = nil
-            return mouseDown(button, event, context)
+            let stale = heldButtons.isEmpty ? nil : heldButtons.removeValue(forKey: button)
+            return Self.releasing(stale, before: mouseDown(button, event, context))
         case .mouseUp(let button):
             guard let held = heldButtons.removeValue(forKey: button) else { return .pass }
             return release(held, keyUp: nil, button: button)
@@ -181,20 +195,26 @@ public final class Engine: RemapEngine {
 
     // MARK: - Key events
 
-    private func keyDown(_ event: InputEvent, _ context: EngineContext) -> Decision {
-        if event.isRepeat {
-            // Never re-match an autorepeat: follow whatever the initial press became.
-            guard let held = heldKeys[event.key] else { return .pass }
-            let matched = (rule: held.rule, mapping: held.mapping)
-            if case .key(let k, let m) = held.output {
-                return Decision(.rewrite(.keyDown(k, m, isRepeat: true)), matched: matched)
-            }
-            return Decision(.replace, matched: matched)
+    /// Never re-matches an autorepeat: it follows whatever the initial press became.
+    private func keyRepeat(_ event: InputEvent) -> Decision {
+        guard let held = heldKeys[event.key] else { return .pass }
+        let matched = (rule: held.rule, mapping: held.mapping)
+        if case .key(let k, let m) = held.output {
+            return Decision(.rewrite(.keyDown(k, m, isRepeat: true)), matched: matched)
         }
+        return Decision(.replace, matched: matched)
+    }
 
-        // A fresh press supersedes any stale record (e.g. a lost keyUp).
-        if !heldKeys.isEmpty { heldKeys.removeValue(forKey: event.key) }
+    /// The backend posts `emit` before it forwards the event, so the stale output is released first.
+    private static func releasing(_ stale: Held?, before decision: Decision) -> Decision {
+        guard let release = stale?.release else { return decision }
+        var decision = decision
+        decision.emit.insert(release, at: 0)
+        return decision
+    }
 
+    /// A fresh (non-repeat) press.
+    private func keyDown(_ event: InputEvent, _ context: EngineContext) -> Decision {
         guard let entries = keyIndex[event.key] else { return .pass }
         var lazy = LazyContext(context)
         let implicitFn = event.key.hasImplicitFn
@@ -230,8 +250,6 @@ public final class Engine: RemapEngine {
     // MARK: - Mouse events
 
     private func mouseDown(_ button: MouseButton, _ event: InputEvent, _ context: EngineContext) -> Decision {
-        if !heldButtons.isEmpty { heldButtons.removeValue(forKey: button) }
-
         guard let entries = mouseIndex[button] else { return .pass }
         var lazy = LazyContext(context)
         guard let (entry, extras) = match(entries, event.modifiers, implicitFn: false, &lazy) else { return .pass }
@@ -288,10 +306,17 @@ public final class Engine: RemapEngine {
     // MARK: - Modifier keys / tap-alone
 
     private func flagsChanged(_ event: InputEvent, isDown: Bool, _ context: EngineContext) -> Decision {
+        // A recorded key whose modifier is no longer reported lost its release; forget it.
+        if !modifierKeysDown.isEmpty {
+            modifierKeysDown = modifierKeysDown.filter { $0 != event.key && event.modifiers.contains($0.modifier ?? []) }
+        }
         if isDown {
             // Any other modifier pressed meanwhile cancels a pending tap; a new candidate may start.
             pendingTap = nil
-            guard let entries = tapIndex[event.key], let own = event.key.modifier,
+            // The same modifier held on the other side does not show in `modifiers`.
+            let alone = modifierKeysDown.isEmpty
+            if event.key.isModifier { modifierKeysDown.insert(event.key) }
+            guard alone, let entries = tapIndex[event.key], let own = event.key.modifier,
                   event.modifiers.subtracting(own).isEmpty else { return .pass }
             var lazy = LazyContext(context)
             for e in entries where passes(e.rule, &lazy) {

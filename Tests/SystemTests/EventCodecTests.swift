@@ -117,6 +117,53 @@ final class EventCodecTests: XCTestCase {
         XCTAssertEqual(EventCodec.decode(up, type: up.type)?.kind, .flagsChanged(isDown: false))
     }
 
+    func testSyntheticMouseEventKeepsClickCount() throws {
+        let source = try XCTUnwrap(EventCodec.makeTaggedSource())
+        let original = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .otherMouseDown,
+                                             mouseCursorPosition: .zero, mouseButton: CGMouseButton(rawValue: 3)!))
+        original.setIntegerValueField(.mouseEventClickState, value: 2)
+        let clicks = EventCodec.clickState(of: original, type: original.type)
+        XCTAssertEqual(clicks, 2)
+        for output: OutputEvent in [.mouseDown(.left, []), .mouseUp(.left, [])] {
+            let event = try XCTUnwrap(EventCodec.makeEvent(output, source: source, clickState: clicks))
+            XCTAssertEqual(event.getIntegerValueField(.mouseEventClickState), 2)
+        }
+        // Key events and missing counts fall back to a single click.
+        XCTAssertEqual(EventCodec.clickState(of: try keyEvent(8), type: .keyDown), 1)
+        let single = try XCTUnwrap(EventCodec.makeEvent(.mouseDown(.left, []), source: source, clickState: 0))
+        XCTAssertEqual(single.getIntegerValueField(.mouseEventClickState), 1)
+    }
+
+    func testDragOfRemappedButtonBecomesDragOfTarget() throws {
+        let source = try XCTUnwrap(EventCodec.makeTaggedSource())
+        let cursor = CGPoint(x: 120, y: 64)
+        let original = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .otherMouseDragged,
+                                             mouseCursorPosition: cursor, mouseButton: CGMouseButton(rawValue: 3)!))
+        original.setIntegerValueField(.mouseEventDeltaX, value: 7)
+        original.setIntegerValueField(.mouseEventDeltaY, value: -3)
+        original.setIntegerValueField(.mouseEventClickState, value: 1)
+        original.flags = .maskControl
+        XCTAssertTrue(EventCodec.eventMask & (1 << CGEventType.otherMouseDragged.rawValue) != 0)
+        XCTAssertEqual(EventCodec.dragButton(original, type: original.type), .button4)
+        XCTAssertNil(EventCodec.dragButton(original, type: .otherMouseDown))
+
+        let drag = try XCTUnwrap(EventCodec.makeDrag(from: original, button: .left, modifiers: .command, source: source))
+        XCTAssertEqual(drag.type, .leftMouseDragged)
+        XCTAssertEqual(EventCodec.dragButton(drag, type: drag.type), .left)
+        XCTAssertEqual(drag.location, cursor)
+        XCTAssertEqual(drag.getIntegerValueField(.mouseEventDeltaX), 7)
+        XCTAssertEqual(drag.getIntegerValueField(.mouseEventDeltaY), -3)
+        XCTAssertEqual(drag.getIntegerValueField(.mouseEventClickState), 1)
+        XCTAssertEqual(EventCodec.modifiers(from: drag.flags), .command)
+        XCTAssertEqual(drag.getIntegerValueField(.eventSourceUserData), EventCodec.syntheticTag)
+
+        // Same button: only the modifiers change, in place.
+        EventCodec.rewriteDrag(original, modifiers: .command)
+        XCTAssertEqual(original.type, .otherMouseDragged)
+        XCTAssertEqual(EventCodec.modifiers(from: original.flags), .command)
+        XCTAssertEqual(original.getIntegerValueField(.mouseEventDeltaX), 7)
+    }
+
     private func keyEvent(_ key: UInt16) throws -> CGEvent {
         try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true))
     }

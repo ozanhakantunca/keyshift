@@ -14,6 +14,14 @@ All notable changes to this project are documented here. The format follows [Kee
   which wrote a config file that Keyshift then reported as having errors.
 - The Karabiner import maps `non_us_pound` to the key left of Return instead of the key next to
   the left Shift.
+- A "tapped alone" shortcut on a modifier no longer fires while the same modifier on the other
+  side of the keyboard is held (e.g. tapping left Command while holding right Command).
+- A mouse button remapped to another button keeps double and triple clicks, and dragging with it
+  held now drags with the remapped button.
+- A key remapped to a modifier or Caps Lock everywhere no longer hides that key from an earlier
+  rule that also uses it (e.g. an app-specific shortcut on the same key).
+- A remapped key or mouse button whose release was missed is released when it is pressed again,
+  instead of staying held down.
 
 ### Changed
 

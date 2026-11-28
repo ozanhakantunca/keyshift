@@ -167,7 +167,7 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(down(e, "ctrl+c", none).disposition, rewriteDown("cmd+c"))
 
         XCTAssertEqual(down(e, "f2", finder).disposition, rewriteDown("return"))
-        XCTAssertEqual(down(e, "f2", term), .pass)
+        XCTAssertEqual(down(e, "f2", term).disposition, .pass)
         XCTAssertEqual(down(e, "f2", none), .pass)
     }
 
@@ -196,12 +196,12 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(down(e, "ctrl+c", notes).disposition, rewriteDown("cmd+c"))
         XCTAssertEqual(down(e, "ctrl+c", noPath).disposition, rewriteDown("cmd+c"))
         XCTAssertEqual(down(e, "f2", game).disposition, rewriteDown("return"))
-        XCTAssertEqual(down(e, "f2", notes), .pass)
+        XCTAssertEqual(down(e, "f2", notes).disposition, .pass)
         XCTAssertEqual(down(e, "f2", noPath), .pass)
 
         // Path changes are picked up (memo invalidated), also back and forth.
         XCTAssertEqual(down(e, "f2", game).disposition, rewriteDown("return"))
-        XCTAssertEqual(down(e, "f2", notes), .pass)
+        XCTAssertEqual(down(e, "f2", notes).disposition, .pass)
         XCTAssertEqual(down(e, "f2", game).disposition, rewriteDown("return"))
 
         // A bundle-id entry is never matched as a substring of the path.
@@ -211,7 +211,7 @@ final class EngineTests: XCTestCase {
         // Reload resets the memo.
         e.load(config: config([Rule(name: "steam", scope: AppScope(.only, ["/foo/"]),
                                     mappings: [map("f2", keys("return"))])]))
-        XCTAssertEqual(down(e, "f2", game), .pass)
+        XCTAssertEqual(down(e, "f2", game).disposition, .pass)
         XCTAssertEqual(down(e, "f2", ctx(nil, "/x/FOO/y")).disposition, rewriteDown("return"))
     }
 
@@ -250,7 +250,7 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(calls, 2)
 
         // Modifiers don't fit → no AX call.
-        XCTAssertEqual(down(e, "ctrl+return", c), .pass)
+        XCTAssertEqual(down(e, "ctrl+return", c).disposition, .pass)
         XCTAssertEqual(calls, 2)
     }
 
@@ -488,6 +488,28 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(flags(e, "right_cmd", false, mods: [], t: 0.1), .pass)
     }
 
+    func testTapAloneDoesNotFireWhileOtherSideIsHeld() {
+        let (e, _) = tapEngine()
+        // Both sides report the same modifier, so `modifiers` alone looks like a lone left_cmd.
+        _ = flags(e, "right_cmd", true, mods: .command, t: 0)
+        _ = flags(e, "left_cmd", true, mods: .command, t: 1)
+        XCTAssertEqual(flags(e, "left_cmd", false, mods: .command, t: 1.1), .pass)
+        // Once the other side is released, a tap fires again.
+        _ = flags(e, "right_cmd", false, mods: [], t: 2)
+        _ = flags(e, "left_cmd", true, mods: .command, t: 3)
+        XCTAssertEqual(flags(e, "left_cmd", false, mods: [], t: 3.1).actions, [.system(.launchpad)])
+    }
+
+    func testTapAloneRecoversFromLostModifierRelease() {
+        let (e, _) = tapEngine()
+        // right_cmd's release never arrived; the next event without command shows it is gone.
+        _ = flags(e, "right_cmd", true, mods: .command, t: 0)
+        _ = flags(e, "left_shift", true, mods: .shift, t: 1)
+        _ = flags(e, "left_shift", false, mods: [], t: 1.1)
+        _ = flags(e, "left_cmd", true, mods: .command, t: 2)
+        XCTAssertEqual(flags(e, "left_cmd", false, mods: [], t: 2.1).actions, [.system(.launchpad)])
+    }
+
     func testTapAloneRespectsScope() {
         let r = Rule(name: "t", scope: AppScope(.only, ["com.apple.finder"]),
                      mappings: [map("left_cmd", .system(.launchpad), tap: true)])
@@ -565,6 +587,54 @@ final class EngineTests: XCTestCase {
         // The release was lost while the tap was disabled; an unmapped re-press must still pass both ways.
         XCTAssertEqual(down(e, "h"), .pass)
         XCTAssertEqual(up(e, "h"), .pass)
+    }
+
+    func testFreshPressReleasesOutputOfLostKeyUp() {
+        let finder = EngineContext(frontmostBundleID: "com.apple.finder")
+        let e = engine(Rule(name: "r", scope: AppScope(.only, ["com.apple.finder"]),
+                            mappings: [map("ctrl+h", keys("backspace")), map("button4", .mouse(.right, []))]))
+        XCTAssertEqual(down(e, "ctrl+h", finder).disposition, rewriteDown("backspace"))
+        // The key-up was lost; the next press, in another app, is not remapped but releases backspace.
+        let again = down(e, "ctrl+h")
+        XCTAssertEqual(again.disposition, .pass)
+        XCTAssertEqual(again.emit, [.keyUp(k("backspace"), [])])
+        XCTAssertEqual(up(e, "ctrl+h"), .pass)
+
+        // A remapped re-press releases the old output before pressing the new one.
+        _ = down(e, "ctrl+h", finder)
+        let remapped = down(e, "ctrl+h", finder)
+        XCTAssertEqual(remapped.disposition, rewriteDown("backspace"))
+        XCTAssertEqual(remapped.emit, [.keyUp(k("backspace"), [])])
+        XCTAssertEqual(up(e, "ctrl+h").disposition, rewriteUp("backspace"))
+        // An autorepeat is not a fresh press.
+        _ = down(e, "ctrl+h", finder)
+        XCTAssertEqual(down(e, "ctrl+h", repeat: true, finder).emit, [])
+        _ = up(e, "ctrl+h")
+
+        // Same for a mouse button whose release was lost.
+        _ = e.handle(InputEvent(kind: .mouseDown(.button4)), context: finder)
+        let click = mouse(e, .button4, down: true, [])
+        XCTAssertEqual(click.disposition, .pass)
+        XCTAssertEqual(click.emit, [.mouseUp(.right, [])])
+        XCTAssertEqual(mouse(e, .button4, down: false, []), .pass)
+    }
+
+    func testHeldMouseOutputFollowsRemappedButton() {
+        let e = engine(Rule(name: "r", mappings: [map("button4", .mouse(.left, [])),
+                                                   map("ctrl+left_click", .mouse(.left, .command)),
+                                                   map("button5", keys("cmd+left_bracket"))]))
+        XCTAssertNil(e.heldMouseOutput(for: .button4))
+        _ = mouse(e, .button4, down: true, [])
+        XCTAssertTrue(e.heldMouseOutput(for: .button4).map { $0 == (.left, []) } ?? false)
+        XCTAssertNil(e.heldMouseOutput(for: .left))
+        _ = mouse(e, .button4, down: false, [])
+        XCTAssertNil(e.heldMouseOutput(for: .button4))
+
+        _ = mouse(e, .left, down: true, .control)
+        XCTAssertTrue(e.heldMouseOutput(for: .left).map { $0 == (.left, .command) } ?? false)
+        // A button remapped to a key has no drag to rewrite.
+        _ = mouse(e, .button5, down: true, [])
+        XCTAssertNil(e.heldMouseOutput(for: .button5))
     }
 
     func testCancelPendingTapAlone() {
