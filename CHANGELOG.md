@@ -22,6 +22,8 @@ All notable changes to this project are documented here. The format follows [Kee
   rule that also uses it (e.g. an app-specific shortcut on the same key).
 - A remapped key or mouse button whose release was missed is released when it is pressed again,
   instead of staying held down.
+- Modifier and Caps Lock remaps come back within a few seconds when macOS restarts its input service
+  or something else clears them. They used to stay off, with no warning, until Keyshift was relaunched.
 
 ### Changed
 

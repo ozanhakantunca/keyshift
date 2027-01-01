@@ -90,6 +90,21 @@ final class ModifierRemapperTests: XCTestCase {
         XCTAssertEqual(ModifierRemapper.removingLeftovers(map, []).count, 4)
     }
 
+    func testContainsDetectsLostOrReplacedRemaps() {
+        let src = "HIDKeyboardModifierMappingSrc", dst = "HIDKeyboardModifierMappingDst"
+        func entry(_ source: UInt64, _ destination: UInt64) -> [String: Any] {
+            [src: NSNumber(value: source), dst: NSNumber(value: destination)]
+        }
+        let alt: UInt64 = 0x07_0000_00E2, cmd: UInt64 = 0x07_0000_00E3, caps: UInt64 = 0x07_0000_0039
+        let swap = [ModifierRemapper.Remap(source: alt, destination: cmd),
+                    ModifierRemapper.Remap(source: cmd, destination: alt)]
+
+        XCTAssertTrue(ModifierRemapper.contains(swap, in: [entry(caps, alt), entry(cmd, alt), entry(alt, cmd)]))
+        XCTAssertFalse(ModifierRemapper.contains(swap, in: []))
+        XCTAssertFalse(ModifierRemapper.contains(swap, in: [entry(alt, cmd)]))
+        XCTAssertFalse(ModifierRemapper.contains(swap, in: [entry(alt, cmd), entry(cmd, caps)]))
+    }
+
     func testLedgerReportsOnlyEarlierProcessesRemaps() throws {
         let suite = "io.github.ozanhakantunca.keyshift.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

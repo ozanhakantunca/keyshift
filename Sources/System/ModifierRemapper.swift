@@ -106,14 +106,12 @@ public final class ModifierRemapper {
     }
 
     private struct Keyboard {
-        let service: IOHIDServiceClient
         let previous: [[String: Any]]
         var applied: [Remap]?
     }
 
     private static let property = "UserKeyMapping" as CFString
     private let ledger: HIDRemapLedger
-    private var client: IOHIDEventSystemClient?
     private var keyboards: [UInt64: Keyboard] = [:]
 
     /// Each concurrently used remapper needs its own ledger owner.
@@ -125,6 +123,13 @@ public final class ModifierRemapper {
     public static func removingLeftovers(_ mappings: [[String: Any]], _ leftovers: Set<Remap>) -> [[String: Any]] {
         guard !leftovers.isEmpty else { return mappings }
         return mappings.filter { Remap(property: $0).map { !leftovers.contains($0) } ?? true }
+    }
+
+    /// Whether a keyboard's map sends every remapped source to its destination.
+    public static func contains(_ remaps: [Remap], in mappings: [[String: Any]]) -> Bool {
+        let sources = Set(remaps.map(\.source))
+        let current = mappings.compactMap { Remap(property: $0) }.filter { sources.contains($0.source) }
+        return Set(current) == Set(remaps)
     }
 
     private var installed: [Remap] {
@@ -205,12 +210,14 @@ public final class ModifierRemapper {
         123: 0x50, 124: 0x4F, 125: 0x51, 126: 0x52,
     ]
 
-    /// Call from the same thread as restore(). Returns false if any keyboard rejected the update.
+    /// Installs the remaps on every connected keyboard that does not have them, including one that
+    /// lost them since the last call. Call from the same thread as restore().
+    /// Returns false if any keyboard rejected the update.
     @discardableResult
-    public func apply(_ remaps: [Remap], reapply: Bool = false) -> Bool {
+    public func apply(_ remaps: [Remap]) -> Bool {
         guard !remaps.isEmpty else { return restore() }
-        if client == nil { client = IOHIDEventSystemClientCreateSimpleClient(nil) }
-        guard let connected = connectedKeyboards() else { return false }
+        guard let connection = Connection() else { return false }
+        let connected = connection.keyboards
         // Read before recording, which would hide this owner's pairs.
         let leftovers = Set(ledger.leftovers())
         var pending = installed
@@ -219,17 +226,24 @@ public final class ModifierRemapper {
         var succeeded = true
         let sources = Set(remaps.map(\.source))
         for (registryID, service) in connected {
-            if !reapply, keyboards[registryID]?.applied == remaps { continue }
-            if keyboards[registryID] == nil {
-                let value = IOHIDServiceClientCopyProperty(service, Self.property)
-                guard value == nil || value is [[String: Any]] else {
-                    succeeded = false
-                    continue
-                }
-                keyboards[registryID] = Keyboard(
-                    service: service, previous: Self.removingLeftovers(value as? [[String: Any]] ?? [], leftovers))
+            let value = IOHIDServiceClientCopyProperty(service, Self.property)
+            guard value == nil || value is [[String: Any]] else {
+                succeeded = false
+                continue
             }
-            guard let keyboard = keyboards[registryID] else { continue }
+            let current = value as? [[String: Any]] ?? []
+            var ours = leftovers
+            if let applied = keyboards[registryID]?.applied {
+                if Self.contains(applied, in: current) {
+                    if applied == remaps { continue }
+                } else {
+                    // The map was reset or replaced since, so what it holds now is the one to restore.
+                    ours.formUnion(applied)
+                    keyboards[registryID] = nil
+                }
+            }
+            let keyboard = keyboards[registryID] ?? Keyboard(previous: Self.removingLeftovers(current, ours))
+            keyboards[registryID] = keyboard
             let unrelated = keyboard.previous.filter { property in
                 Remap.source(in: property).map { !sources.contains($0) } ?? true
             }
@@ -250,31 +264,27 @@ public final class ModifierRemapper {
     /// With nothing installed, removes leftovers of an earlier process from connected keyboards.
     @discardableResult
     public func restore() -> Bool {
-        for (id, keyboard) in keyboards {
-            if IOHIDServiceClientSetProperty(keyboard.service, Self.property, keyboard.previous as CFArray) {
-                keyboards.removeValue(forKey: id)
+        if !keyboards.isEmpty {
+            guard let connection = Connection() else { return false }
+            keyboards = keyboards.filter { id, keyboard in
+                guard let service = connection.keyboards[id] else { return false }
+                return !IOHIDServiceClientSetProperty(service, Self.property, keyboard.previous as CFArray)
             }
-        }
-        if !keyboards.isEmpty, let connected = connectedKeyboards() {
-            keyboards = keyboards.filter { connected[$0.key] != nil }
         }
         guard keyboards.isEmpty else {
             ledger.record(installed)
             return false
         }
         ledger.clear()
-        let cleaned = removeLeftovers()
-        client = nil
-        return cleaned
+        return removeLeftovers()
     }
 
     private func removeLeftovers() -> Bool {
         let leftovers = Set(ledger.leftovers())
         guard !leftovers.isEmpty else { return true }
-        if client == nil { client = IOHIDEventSystemClientCreateSimpleClient(nil) }
-        guard let connected = connectedKeyboards() else { return false }
+        guard let connection = Connection() else { return false }
         var succeeded = true
-        for service in connected.values {
+        for service in connection.keyboards.values {
             guard let value = IOHIDServiceClientCopyProperty(service, Self.property) else { continue }
             guard let current = value as? [[String: Any]] else {
                 succeeded = false
@@ -290,17 +300,26 @@ public final class ModifierRemapper {
         return succeeded
     }
 
-    private func connectedKeyboards() -> [UInt64: IOHIDServiceClient]? {
-        guard let client, let services = IOHIDEventSystemClientCopyServices(client) else { return nil }
-        var keyboards: [UInt64: IOHIDServiceClient] = [:]
-        for object in services as [AnyObject] {
-            guard CFGetTypeID(object) == IOHIDServiceClientGetTypeID() else { continue }
-            let service = object as! IOHIDServiceClient
-            // Generic Desktop page, Keyboard usage.
-            guard IOHIDServiceClientConformsTo(service, 0x01, 0x06) != 0,
-                  let id = IOHIDServiceClientGetRegistryID(service) as? NSNumber else { continue }
-            keyboards[id.uint64Value] = service
+    /// The connected keyboards, read through a new connection to the HID event system. A connection
+    /// stops working when macOS restarts hidd, so none is kept between calls.
+    private final class Connection {
+        let keyboards: [UInt64: IOHIDServiceClient]
+        /// Keeps the services usable.
+        private let client: IOHIDEventSystemClient
+
+        init?() {
+            client = IOHIDEventSystemClientCreateSimpleClient(nil)
+            guard let services = IOHIDEventSystemClientCopyServices(client) else { return nil }
+            var keyboards: [UInt64: IOHIDServiceClient] = [:]
+            for object in services as [AnyObject] {
+                guard CFGetTypeID(object) == IOHIDServiceClientGetTypeID() else { continue }
+                let service = object as! IOHIDServiceClient
+                // Generic Desktop page, Keyboard usage.
+                guard IOHIDServiceClientConformsTo(service, 0x01, 0x06) != 0,
+                      let id = IOHIDServiceClientGetRegistryID(service) as? NSNumber else { continue }
+                keyboards[id.uint64Value] = service
+            }
+            self.keyboards = keyboards
         }
-        return keyboards
     }
 }
