@@ -198,7 +198,7 @@ final class AppModel: ObservableObject {
         plan = ModifierRemapper.plan(for: engineConfig)
         if started {
             backend.reload(plan.eventTapConfig)
-            reconcileBackend(reapplyHID: true)
+            reconcileBackend()
         }
         publishDiagnostics()
     }
@@ -213,7 +213,7 @@ final class AppModel: ObservableObject {
         reconcileBackend()
     }
 
-    private func reconcileBackend(reapplyHID: Bool = false) {
+    private func reconcileBackend() {
         guard started else { return }
         if hasConfigFile && permissions.accessibility {
             if !backend.isRunning {
@@ -231,7 +231,7 @@ final class AppModel: ObservableObject {
         }
         let running = backend.isRunning
         if engineRunning != running { engineRunning = running }
-        updateHIDMappings(reapply: reapplyHID)
+        updateHIDMappings()
     }
 
     private func applyPauseState() {
@@ -240,9 +240,9 @@ final class AppModel: ObservableObject {
         updateHIDMappings()
     }
 
-    private func updateHIDMappings(reapply: Bool = false) {
+    private func updateHIDMappings() {
         let active = engineRunning && isEnabled && !recording
-        let success = active ? modifierRemapper.apply(plan.remaps, reapply: reapply) : modifierRemapper.restore()
+        let success = active ? modifierRemapper.apply(plan.remaps) : modifierRemapper.restore()
         let next = success ? nil : Diagnostic(
             message: active && !plan.remaps.isEmpty
                 ? "macOS could not apply modifier remaps. Check Input Monitoring permissions."
